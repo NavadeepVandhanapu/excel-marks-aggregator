@@ -240,8 +240,14 @@ h2 {
 /* Upload Grid & Dropzones */
 .upload-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
+}
+
+@media (max-width: 780px) {
+  .upload-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .dropzone {
@@ -276,6 +282,12 @@ h2 {
 #aatDropzone.dragover {
   border-color: var(--amber);
   background: var(--amber-soft);
+}
+
+#mergeDropzone:hover,
+#mergeDropzone.dragover {
+  border-color: var(--sky);
+  background: var(--sky-soft);
 }
 
 #overallDropzone:hover,

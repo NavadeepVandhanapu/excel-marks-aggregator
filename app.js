@@ -4,8 +4,10 @@
     labFiles: [],       // { id, fileName, label, rowsByRoll: Map<roll, {roll, name, email, totalMarks}> }
     assessFiles: [],    // { id, fileName, label, maxScore, sections: Set<string>, rowsByRoll: Map<roll, {roll, name, email, section, score}> }
     aatFiles: [],       // { id, fileName, label, maxScore, sections: Set<string>, rowsByRoll: Map<roll, {roll, name, email, section, score}> }
+    mergedFiles: [],    // { id, fileName, sectionName, rows: Array<{ name, roll, dayToDayMarks, assessMarks, taskMarks, totalMarks }> }
     activeTab: "combined",
     activeSectionSheet: "",
+    activeMergedSheet: "",
     labMaxMarks: 20,
     filterMode: "match-labs",
     selectedSection: "A",
@@ -22,6 +24,7 @@
     labWeekPill: document.getElementById("labWeekPill"),
     assessWeekPill: document.getElementById("assessWeekPill"),
     aatWeekPill: document.getElementById("aatWeekPill"),
+    mergeFilePill: document.getElementById("mergeFilePill"),
     clearAllBtn: document.getElementById("clearAllBtn"),
     labMaxInput: document.getElementById("labMaxInput"),
     labDropzone: document.getElementById("labDropzone"),
@@ -34,6 +37,9 @@
     aatDropzone: document.getElementById("aatDropzone"),
     aatFileInput: document.getElementById("aatFileInput"),
     aatFileList: document.getElementById("aatFileList"),
+    mergeDropzone: document.getElementById("mergeDropzone"),
+    mergeFileInput: document.getElementById("mergeFileInput"),
+    mergeFileList: document.getElementById("mergeFileList"),
     filterMode: document.getElementById("filterMode"),
     sectionPickerGroup: document.getElementById("sectionPickerGroup"),
     sectionSelect: document.getElementById("sectionSelect"),
@@ -53,6 +59,7 @@
     downloadCurrentBtn: document.getElementById("downloadCurrentBtn"),
     downloadAllBtn: document.getElementById("downloadAllBtn"),
     downloadSectionsBtn: document.getElementById("downloadSectionsBtn"),
+    downloadMergedBtn: document.getElementById("downloadMergedBtn"),
     sectionBar: document.getElementById("sectionBar"),
     emptyState: document.getElementById("emptyState"),
     tableWrapper: document.getElementById("tableWrapper"),
@@ -563,6 +570,81 @@
     return candidate;
   }
 
+  function makeMergedSectionName(fileName) {
+    const rawBase = fileName
+      .replace(/\.[^.]+$/, "")
+      .replace(/\(\s*\d+\s*\)$/g, "")
+      .trim();
+    const extracted = extractSectionFromLabel(rawBase);
+    if (/^[A-Z]{2,6}-[A-Z0-9]+$/.test(extracted)) {
+      return extracted;
+    }
+    return rawBase.replace(/[\\/*?:[\]]/g, "-").trim().slice(0, 31) || "Section";
+  }
+
+  async function parseMergeSectionFile(file) {
+    if (typeof XLSX === "undefined") {
+      throw new Error("SheetJS library is not loaded.");
+    }
+    const buffer = await file.arrayBuffer();
+    const workbook = XLSX.read(buffer, { type: "array" });
+    const combinedSheet = workbook.SheetNames.find((n) => /^combined\s*report$/i.test(n.trim()));
+    const sheetName = combinedSheet || workbook.SheetNames[0];
+    if (!sheetName) {
+      throw new Error(`"${file.name}" has no worksheets.`);
+    }
+
+    const rawRows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: "" });
+    if (!rawRows.length) {
+      throw new Error(`"${file.name}" has no data rows.`);
+    }
+
+    const headers = Object.keys(rawRows[0]);
+    const nameKey = findColumnKey(headers, ["student name", "name"]);
+    const rollKey = findColumnKey(headers, ["roll number", "roll no", "roll nd", "username roll no", "username"]);
+    const assessKey = findColumnKey(headers, [
+      "weekly assessment marks",
+      "assessment marks",
+      "assessement marks",
+      "assess marks",
+      "assessment",
+    ]);
+    const taskKey = findColumnKey(headers, ["task marks", "aat marks", "task", "aat"]);
+
+    if (!rollKey) {
+      throw new Error(`"${file.name}" is missing a Roll Number column.`);
+    }
+
+    const rows = [];
+    for (const row of rawRows) {
+      const roll = normalizeRoll(row[rollKey]);
+      if (!roll) continue;
+      const name = cleanName(nameKey ? row[nameKey] : "");
+      const assessMarks = assessKey ? toNumber(row[assessKey]) : 0;
+      const taskMarks = taskKey ? toNumber(row[taskKey]) : 0;
+      const totalMarks = Math.round((assessMarks + taskMarks) * 100) / 100;
+
+      rows.push({
+        name,
+        roll,
+        assessMarks,
+        taskMarks,
+        totalMarks,
+      });
+    }
+
+    if (!rows.length) {
+      throw new Error(`"${file.name}" has no valid student rows.`);
+    }
+
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      fileName: file.name,
+      sectionName: makeMergedSectionName(file.name),
+      rows,
+    };
+  }
+
   // ---------- Computation ----------
 
   function getAvailableSections() {
@@ -844,12 +926,15 @@
     const labCount = state.labFiles.length;
     const assessCount = state.assessFiles.length;
     const aatCount = state.aatFiles.length;
+    const mergeCount = state.mergedFiles.length;
     el.labWeekPill.textContent = `Labs: ${labCount} ${labCount === 1 ? "week" : "weeks"}`;
     el.labWeekPill.classList.toggle("active-indigo", labCount > 0);
     el.assessWeekPill.textContent = `Assessments: ${assessCount} ${assessCount === 1 ? "week" : "weeks"}`;
     el.assessWeekPill.classList.toggle("active-emerald", assessCount > 0);
     el.aatWeekPill.textContent = `AAT: ${aatCount} ${aatCount === 1 ? "file" : "files"}`;
     el.aatWeekPill.classList.toggle("active-amber", aatCount > 0);
+    el.mergeFilePill.textContent = `Merged: ${mergeCount} ${mergeCount === 1 ? "file" : "files"}`;
+    el.mergeFilePill.classList.toggle("active-sky", mergeCount > 0);
 
     el.labFileList.innerHTML = "";
     state.labFiles.forEach((f, idx) => {
@@ -869,6 +954,22 @@
 
     renderScoreFileList(state.assessFiles, el.assessFileList, "assess", "Week", "Sections");
     renderScoreFileList(state.aatFiles, el.aatFileList, "aat", "AAT", "Branch/Sec");
+
+    el.mergeFileList.innerHTML = "";
+    state.mergedFiles.forEach((f, idx) => {
+      const li = document.createElement("li");
+      li.className = "file-item";
+      li.innerHTML = `
+        <div class="file-meta">
+          <span class="file-name" title="${escapeHtml(f.fileName)}">${escapeHtml(f.sectionName)}: ${escapeHtml(f.fileName)}</span>
+          <span class="file-info">${f.rows.length} students &bull; Sheet ${idx + 1}</span>
+        </div>
+        <div class="file-controls">
+          <button class="remove-btn" type="button" title="Remove file" data-type="merge" data-id="${f.id}">&times;</button>
+        </div>
+      `;
+      el.mergeFileList.appendChild(li);
+    });
   }
 
   function syncFilterControls() {
@@ -974,6 +1075,28 @@
       return { cols, data };
     }
 
+    if (tab === "merged") {
+      const cols = [
+        { key: "name", label: "Name", isNum: false },
+        { key: "roll", label: "Roll Number", isNum: false },
+        { key: "assessMarks", label: "Weekly Assessment Marks", isNum: true },
+        { key: "taskMarks", label: "TASK Marks", isNum: true },
+        { key: "totalMarks", label: "Total", isNum: true },
+      ];
+      const data = rows.map((r) => ({
+        raw: r,
+        exportRow: {
+          Name: r.name,
+          "Roll Number": r.roll,
+          "Weekly Assessment Marks": r.assessMarks,
+          "TASK Marks": r.taskMarks,
+          Total: r.totalMarks,
+        },
+        mode: "raw",
+      }));
+      return { cols, data };
+    }
+
     if (tab === "sections") {
       const cols = [
         { key: "name", label: "Name", isNum: false },
@@ -1048,7 +1171,71 @@
     const sectionsMap = computeAllSectionsData();
     const sectionNames = Array.from(sectionsMap.keys());
     const hasSections = sectionNames.length > 0;
+    const hasMerged = state.mergedFiles.length > 0;
     el.downloadSectionsBtn.disabled = !hasSections;
+    el.downloadMergedBtn.disabled = !hasMerged;
+
+    if (state.activeTab === "merged") {
+      if (!hasMerged) {
+        el.sectionBar.classList.add("hidden");
+        el.sectionBar.innerHTML = "";
+        el.downloadCurrentBtn.disabled = true;
+        el.downloadAllBtn.disabled = computeReportRows().length === 0;
+        el.statsBar.classList.add("hidden");
+        el.emptyState.classList.remove("hidden");
+        el.tableWrapper.classList.add("hidden");
+        el.reportThead.innerHTML = "";
+        el.reportTbody.innerHTML = "";
+        return;
+      }
+
+      if (!state.activeMergedSheet || !state.mergedFiles.some((f) => f.id === state.activeMergedSheet)) {
+        state.activeMergedSheet = state.mergedFiles[0].id;
+      }
+
+      el.sectionBar.classList.remove("hidden");
+      el.sectionBar.innerHTML = state.mergedFiles
+        .map((f) => {
+          const activeClass = f.id === state.activeMergedSheet ? " active" : "";
+          return `<button class="sec-pill${activeClass}" type="button" data-merged-id="${f.id}">${escapeHtml(f.sectionName)} (${f.rows.length})</button>`;
+        })
+        .join("");
+
+      const activeFile = state.mergedFiles.find((f) => f.id === state.activeMergedSheet) || state.mergedFiles[0];
+      const mergedRows = activeFile.rows;
+      const visibleRows = getFilteredSortedRows(mergedRows, true);
+
+      el.downloadCurrentBtn.disabled = mergedRows.length === 0;
+      el.downloadAllBtn.disabled = computeReportRows().length === 0;
+      el.statsBar.classList.remove("hidden");
+      el.emptyState.classList.add("hidden");
+      el.tableWrapper.classList.remove("hidden");
+
+      const n = mergedRows.length;
+      const avg = (arr) => (arr.reduce((a, b) => a + b, 0) / n).toFixed(2);
+      el.statCount.textContent = String(n);
+      el.statLabAvg.textContent = "-";
+      el.statAssessAvg.textContent = avg(mergedRows.map((r) => r.assessMarks));
+      el.statAatAvg.textContent = avg(mergedRows.map((r) => r.taskMarks));
+      el.statTotalAvg.textContent = avg(mergedRows.map((r) => r.totalMarks));
+
+      const { cols, data } = getSheetSpec("merged", visibleRows, false);
+      el.reportThead.innerHTML = `<tr><th>#</th>${cols
+        .map((c) => `<th class="${c.isNum ? "num" : ""}">${escapeHtml(c.label)}</th>`)
+        .join("")}</tr>`;
+      el.reportTbody.innerHTML = data
+        .map((item, idx) => {
+          const cells = cols
+            .map((c) => {
+              const val = item.exportRow[c.label];
+              return `<td class="${c.isNum ? "num" : ""}">${c.isNum ? String(val) : escapeHtml(val)}</td>`;
+            })
+            .join("");
+          return `<tr><td>${idx + 1}</td>${cells}</tr>`;
+        })
+        .join("");
+      return;
+    }
 
     if (state.activeTab === "sections") {
       if (!hasSections) {
@@ -1171,6 +1358,18 @@
   }
 
   function downloadCurrentReport() {
+    if (state.activeTab === "merged") {
+      const activeFile = state.mergedFiles.find((f) => f.id === state.activeMergedSheet);
+      if (!activeFile) return;
+      const rows = getFilteredSortedRows(activeFile.rows, false);
+      const wb = XLSX.utils.book_new();
+      const spec = getSheetSpec("merged", rows, false);
+      const sheetName = sanitizeSheetName(activeFile.sectionName, new Set());
+      XLSX.utils.book_append_sheet(wb, buildWorksheetFromSpec(spec), sheetName);
+      XLSX.writeFile(wb, `${sheetName}_Report.xlsx`);
+      return;
+    }
+
     if (state.activeTab === "sections") {
       const sectionsMap = computeAllSectionsData();
       const secRows = getFilteredSortedRows(sectionsMap.get(state.activeSectionSheet) || [], false);
@@ -1219,6 +1418,20 @@
     XLSX.writeFile(wb, "All_Sections_Assess_AAT_Report.xlsx");
   }
 
+  function downloadMergedOverallReport() {
+    if (state.mergedFiles.length === 0) return;
+
+    const wb = XLSX.utils.book_new();
+    const usedNames = new Set();
+    for (const f of state.mergedFiles) {
+      const sorted = getFilteredSortedRows(f.rows, false);
+      const spec = getSheetSpec("merged", sorted, false);
+      const sheetName = sanitizeSheetName(f.sectionName, usedNames);
+      XLSX.utils.book_append_sheet(wb, buildWorksheetFromSpec(spec), sheetName);
+    }
+    XLSX.writeFile(wb, "Overall_All_Sections_Report.xlsx");
+  }
+
   function downloadAllReports() {
     const allRows = getFilteredSortedRows(computeReportRows(), false);
     if (!allRows.length) return;
@@ -1259,18 +1472,30 @@
           state.labFiles.push(await parseLabFile(file));
         } else if (kind === "assess") {
           state.assessFiles.push(await parseAssessFile(file));
-        } else {
+        } else if (kind === "aat") {
           state.aatFiles.push(await parseAatFile(file));
+        } else {
+          state.mergedFiles.push(await parseMergeSectionFile(file));
         }
       } catch (err) {
         alert(err.message || `Failed to read ${file.name}`);
       }
     }
-    const targetArr =
-      kind === "lab" ? state.labFiles : kind === "assess" ? state.assessFiles : state.aatFiles;
-    targetArr.sort((a, b) =>
-      a.fileName.localeCompare(b.fileName, undefined, { numeric: true, sensitivity: "base" })
-    );
+    if (kind === "merge") {
+      state.mergedFiles.sort((a, b) =>
+        a.sectionName.localeCompare(b.sectionName, undefined, { numeric: true, sensitivity: "base" })
+      );
+      if (state.mergedFiles.length > 0) {
+        el.tabs.forEach((t) => t.classList.toggle("active", t.dataset.tab === "merged"));
+        state.activeTab = "merged";
+      }
+    } else {
+      const targetArr =
+        kind === "lab" ? state.labFiles : kind === "assess" ? state.assessFiles : state.aatFiles;
+      targetArr.sort((a, b) =>
+        a.fileName.localeCompare(b.fileName, undefined, { numeric: true, sensitivity: "base" })
+      );
+    }
     renderFileLists();
     renderReport();
   }
@@ -1303,8 +1528,16 @@
   setupDropzone(el.labDropzone, el.labFileInput, "lab");
   setupDropzone(el.assessDropzone, el.assessFileInput, "assess");
   setupDropzone(el.aatDropzone, el.aatFileInput, "aat");
+  setupDropzone(el.mergeDropzone, el.mergeFileInput, "merge");
 
   document.addEventListener("click", (e) => {
+    const mergedPill = e.target.closest("[data-merged-id]");
+    if (mergedPill) {
+      state.activeMergedSheet = mergedPill.dataset.mergedId;
+      renderReport();
+      return;
+    }
+
     const secPill = e.target.closest(".sec-pill");
     if (secPill) {
       state.activeSectionSheet = secPill.dataset.secSheet;
@@ -1319,8 +1552,10 @@
       state.labFiles = state.labFiles.filter((f) => f.id !== id);
     } else if (type === "assess") {
       state.assessFiles = state.assessFiles.filter((f) => f.id !== id);
-    } else {
+    } else if (type === "aat") {
       state.aatFiles = state.aatFiles.filter((f) => f.id !== id);
+    } else {
+      state.mergedFiles = state.mergedFiles.filter((f) => f.id !== id);
     }
     renderFileLists();
     renderReport();
@@ -1396,12 +1631,15 @@
   el.downloadCurrentBtn.addEventListener("click", downloadCurrentReport);
   el.downloadAllBtn.addEventListener("click", downloadAllReports);
   el.downloadSectionsBtn.addEventListener("click", downloadAllSectionsReport);
+  el.downloadMergedBtn.addEventListener("click", downloadMergedOverallReport);
 
   el.clearAllBtn.addEventListener("click", () => {
     state.labFiles = [];
     state.assessFiles = [];
     state.aatFiles = [];
+    state.mergedFiles = [];
     state.activeSectionSheet = "";
+    state.activeMergedSheet = "";
     state.searchQuery = "";
     el.searchInput.value = "";
     renderFileLists();
