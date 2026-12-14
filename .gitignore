@@ -1,0 +1,9 @@
+# Exclude student data files so PII is never pushed accidentally
+*.xlsx
+*.xls
+*.csv
+*.pdf
+
+# OS files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lab &amp; Assessment Report Generator</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- SheetJS for reading & writing .xlsx and .csv files directly in browser -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <!-- PDF.js (UMD build so it also works over file://) for parsing Lab PDF tables -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+</head>
+<body>
+  <div class="page-bg"></div>
+
+  <div class="container">
+    <header class="header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="8" y1="13" x2="16" y2="13"></line>
+            <line x1="8" y1="17" x2="16" y2="17"></line>
+            <line x1="10" y1="9" x2="8" y2="9"></line>
+          </svg>
+        </div>
+        <div>
+          <h1>Lab &amp; Assessment Report Generator</h1>
+          <p class="subtitle">Multi-file Excel &amp; CSV processor &bull; Lab (/20) + Assessment (/10) + AAT (/10) = Total (/40)</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="week-pills">
+          <span class="pill" id="labWeekPill">Labs: 0 weeks</span>
+          <span class="pill" id="assessWeekPill">Assessments: 0 weeks</span>
+          <span class="pill" id="aatWeekPill">AAT: 0 files</span>
+        </div>
+        <button id="clearAllBtn" class="btn btn-ghost" type="button">Reset All</button>
+      </div>
+    </header>
+
+    <div id="cdnWarning" class="alert hidden">
+      <strong>Excel library failed to load.</strong> Please make sure you have an active internet connection so SheetJS can load, then refresh the page.
+    </div>
+
+    <!-- Upload Section -->
+    <section class="upload-grid">
+      <!-- Labs Upload Card -->
+      <div class="card upload-card">
+        <div class="card-header">
+          <div>
+            <h2>1. Lab Sheets <span class="badge badge-indigo">.xlsx / .pdf</span></h2>
+            <p class="hint">Upload weekly Lab Excel or PDF files (averaged &amp; scaled to 20).</p>
+          </div>
+          <label class="inline-setting">
+            <span>Max Marks</span>
+            <input id="labMaxInput" type="number" min="1" step="1" value="20" />
+          </label>
+        </div>
+
+        <label class="dropzone" id="labDropzone">
+          <input id="labFileInput" type="file" accept=".xlsx,.xls,.pdf" multiple hidden />
+          <div class="dropzone-icon dropzone-icon-indigo" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+          </div>
+          <div class="dropzone-text">
+            <strong>Click to upload Lab files</strong> or drag &amp; drop
+          </div>
+          <div class="dropzone-sub">Select 1 or multiple files (.xlsx, .xls, .pdf)</div>
+        </label>
+
+        <ul id="labFileList" class="file-list"></ul>
+      </div>
+
+      <!-- Assessments Upload Card -->
+      <div class="card upload-card">
+        <div class="card-header">
+          <div>
+            <h2>2. Assessment Sheets <span class="badge badge-emerald">.csv / .xlsx</span></h2>
+            <p class="hint">Upload all weekly Assessment files (Score scaled to 10).</p>
+          </div>
+        </div>
+
+        <label class="dropzone" id="assessDropzone">
+          <input id="assessFileInput" type="file" accept=".csv,.xlsx,.xls" multiple hidden />
+          <div class="dropzone-icon dropzone-icon-emerald" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+          </div>
+          <div class="dropzone-text">
+            <strong>Click to upload Assessment files</strong> or drag &amp; drop
+          </div>
+          <div class="dropzone-sub">Select 1 or multiple weeks (.csv, .xlsx)</div>
+        </label>
+
+        <ul id="assessFileList" class="file-list"></ul>
+      </div>
+
+      <!-- AAT Upload Card -->
+      <div class="card upload-card">
+        <div class="card-header">
+          <div>
+            <h2>3. AAT Sheets <span class="badge badge-amber">.xlsx / .csv</span></h2>
+            <p class="hint">Upload one or more AAT files (Score scaled to 10).</p>
+          </div>
+        </div>
+
+        <label class="dropzone" id="aatDropzone">
+          <input id="aatFileInput" type="file" accept=".xlsx,.xls,.csv" multiple hidden />
+          <div class="dropzone-icon dropzone-icon-amber" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+          </div>
+          <div class="dropzone-text">
+            <strong>Click to upload AAT files</strong> or drag &amp; drop
+          </div>
+          <div class="dropzone-sub">Select 1 or multiple files (.xlsx, .csv)</div>
+        </label>
+
+        <ul id="aatFileList" class="file-list"></ul>
+      </div>
+    </section>
+
+    <!-- Options & Filter Bar -->
+    <section class="card controls-bar">
+      <div class="control-group">
+        <label for="filterMode">Section / Student Filter</label>
+        <select id="filterMode">
+          <option value="match-labs">Match students from uploaded Lab sheets (Recommended)</option>
+          <option value="section">Filter Assessment by Section column</option>
+        </select>
+      </div>
+
+      <div class="control-group hidden" id="sectionPickerGroup">
+        <label for="sectionSelect">Section</label>
+        <select id="sectionSelect">
+          <option value="A">A</option>
+        </select>
+      </div>
+
+      <div class="control-group hidden" id="rollPrefixGroup">
+        <label for="rollPrefixInput">Roll Prefix (Optional)</label>
+        <input id="rollPrefixInput" type="text" placeholder="e.g. 26951A05" />
+      </div>
+
+      <div class="control-group">
+        <label for="roundingMode">Rounding</label>
+        <select id="roundingMode">
+          <option value="round">Nearest Integer (0.5 rounds up)</option>
+          <option value="ceil">Always Round Up (Ceil)</option>
+          <option value="decimal">2 Decimal Places</option>
+        </select>
+      </div>
+
+      <div class="control-group toggle-group">
+        <label class="switch-label" for="includeWeeklyCols">
+          <input id="includeWeeklyCols" type="checkbox" />
+          <span class="switch-slider"></span>
+          <span>Include week-wise columns</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- Summary Stats -->
+    <section id="statsBar" class="stats-grid hidden">
+      <div class="stat-card stat-slate">
+        <span class="stat-label">Total Students</span>
+        <strong class="stat-value" id="statCount">0</strong>
+      </div>
+      <div class="stat-card stat-indigo">
+        <span class="stat-label">Class Avg Lab (/20)</span>
+        <strong class="stat-value" id="statLabAvg">-</strong>
+      </div>
+      <div class="stat-card stat-emerald">
+        <span class="stat-label">Class Avg Assessment (/10)</span>
+        <strong class="stat-value" id="statAssessAvg">-</strong>
+      </div>
+      <div class="stat-card stat-amber">
+        <span class="stat-label">Class Avg AAT (/10)</span>
+        <strong class="stat-value" id="statAatAvg">-</strong>
+      </div>
+      <div class="stat-card stat-violet">
+        <span class="stat-label">Class Avg Total (/40)</span>
+        <strong class="stat-value" id="statTotalAvg">-</strong>
+      </div>
+    </section>
+
+    <!-- Report Output Section -->
+    <section class="card report-card">
+      <div class="report-toolbar">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="combined" type="button">Combined Report</button>
+          <button class="tab" data-tab="lab" type="button">Lab Report (/20)</button>
+          <button class="tab" data-tab="assessment" type="button">Assessment Report (/10)</button>
+          <button class="tab" data-tab="aat" type="button">AAT Report (/10)</button>
+        </div>
+
+        <div class="toolbar-actions">
+          <div class="search-box">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input id="searchInput" type="search" placeholder="Search name or roll no..." />
+          </div>
+
+          <select id="sortSelect" aria-label="Sort by">
+            <option value="roll-asc">Sort: Roll No (A→Z)</option>
+            <option value="name-asc">Sort: Name (A→Z)</option>
+            <option value="total-desc">Sort: Marks (High→Low)</option>
+          </select>
+
+          <button id="downloadCurrentBtn" class="btn btn-primary" type="button" disabled>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            Download Current
+          </button>
+
+          <button id="downloadAllBtn" class="btn btn-secondary" type="button" disabled>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            Download All 4 Sheets
+          </button>
+        </div>
+      </div>
+
+      <div id="emptyState" class="empty-state">
+        <div class="empty-icon" aria-hidden="true">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+            <path d="M3 9h18M9 21V9"></path>
+          </svg>
+        </div>
+        <p class="empty-title">No sheets uploaded yet</p>
+        <p class="empty-sub">Drop your weekly Lab (.xlsx / .pdf), Assessment (.csv), and AAT (.xlsx) files above to preview and download your report.</p>
+      </div>
+
+      <div id="tableWrapper" class="table-wrapper hidden">
+        <table id="reportTable">
+          <thead id="reportThead"></thead>
+          <tbody id="reportTbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
