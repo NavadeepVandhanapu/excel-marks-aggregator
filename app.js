@@ -5,6 +5,7 @@
     assessFiles: [],    // { id, fileName, label, maxScore, sections: Set<string>, rowsByRoll: Map<roll, {roll, name, email, section, score}> }
     aatFiles: [],       // { id, fileName, label, maxScore, sections: Set<string>, rowsByRoll: Map<roll, {roll, name, email, section, score}> }
     activeTab: "combined",
+    activeSectionSheet: "",
     labMaxMarks: 20,
     filterMode: "match-labs",
     selectedSection: "A",
@@ -25,6 +26,7 @@
     labMaxInput: document.getElementById("labMaxInput"),
     labDropzone: document.getElementById("labDropzone"),
     labFileInput: document.getElementById("labFileInput"),
+    labOcrStatus: document.getElementById("labOcrStatus"),
     labFileList: document.getElementById("labFileList"),
     assessDropzone: document.getElementById("assessDropzone"),
     assessFileInput: document.getElementById("assessFileInput"),
@@ -50,6 +52,8 @@
     sortSelect: document.getElementById("sortSelect"),
     downloadCurrentBtn: document.getElementById("downloadCurrentBtn"),
     downloadAllBtn: document.getElementById("downloadAllBtn"),
+    downloadSectionsBtn: document.getElementById("downloadSectionsBtn"),
+    sectionBar: document.getElementById("sectionBar"),
     emptyState: document.getElementById("emptyState"),
     tableWrapper: document.getElementById("tableWrapper"),
     reportThead: document.getElementById("reportThead"),
@@ -159,13 +163,201 @@
     }
   }
 
+  function setLabOcrStatus(msg) {
+    if (!msg) {
+      el.labOcrStatus.textContent = "";
+      el.labOcrStatus.classList.add("hidden");
+    } else {
+      el.labOcrStatus.textContent = msg;
+      el.labOcrStatus.classList.remove("hidden");
+    }
+  }
+
+  function cleanOcrRollToken(raw) {
+    const s = String(raw || "")
+      .replace(/^[^A-Z0-9]+|[^A-Z0-9]+$/gi, "")
+      .toUpperCase();
+    const m = s.match(/^([0-9OIL]{5})([A4])([0-9OIL]{2})([A-Z0-9]{2,4})$/);
+    if (m) {
+      const fixDigits = (v) => v.replace(/O/g, "0").replace(/[IL]/g, "1");
+      return `${fixDigits(m[1])}A${fixDigits(m[3])}${m[4]}`;
+    }
+    return s;
+  }
+
+  function cleanOcrMarkToken(raw) {
+    const s = String(raw || "").replace(/^[^0-9OIl.-]+|[^0-9OIl.-]+$/g, "");
+    if (!s || s.length > 5) return s;
+    if (/^[0-9OIl.-]+$/.test(s)) {
+      return s.replace(/O/g, "0").replace(/[Il]/g, "1");
+    }
+    return s;
+  }
+
+  function extractRowsFromPositionedItems(items, rowsByRoll, isOcr) {
+    const rollRegex = /^(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{7,15}$/i;
+    const ignoreTextRegex = /^(roll\s*no\.?|student\s*name|total\s*marks|day\s*to\s*day.*|internal\s*exam.*|\(20\s*marks.*|showing\s+\d+|copyright|save\s*marks|previous|next)$/i;
+
+    let dayToDayX = null;
+    let rollHeaderX = null;
+
+    for (const it of items) {
+      if (/^day\s*to\s*day/i.test(it.str)) {
+        dayToDayX = it.x;
+      } else if (/^day$/i.test(it.str)) {
+        const sibling = items.find(
+          (o) => o !== it && /^to$/i.test(o.str) && Math.abs(o.y - it.y) <= 6 && o.x > it.x && o.x - it.x < 45
+        );
+        if (sibling) dayToDayX = it.x;
+      }
+      if (/^roll\s*(no\.?|number)$/i.test(it.str)) {
+        rollHeaderX = it.x;
+      } else if (/^roll$/i.test(it.str)) {
+        const sibling = items.find(
+          (o) => o !== it && /^(no\.?|number)$/i.test(o.str) && Math.abs(o.y - it.y) <= 6 && o.x > it.x && o.x - it.x < 45
+        );
+        if (sibling) rollHeaderX = it.x;
+      }
+    }
+
+    const candidates = items.map((it) => ({
+      ...it,
+      rollStr: isOcr ? cleanOcrRollToken(it.str) : normalizeRoll(it.str),
+    }));
+
+    let rollItems = candidates.filter((it) => rollRegex.test(it.rollStr));
+    if (rollHeaderX !== null) {
+      const aligned = rollItems.filter((it) => Math.abs(it.x - rollHeaderX) <= 75);
+      if (aligned.length > 0) rollItems = aligned;
+    }
+    // Top-down sort: smaller y is higher on the page
+    rollItems.sort((a, b) => a.y - b.y);
+
+    for (let i = 0; i < rollItems.length; i++) {
+      const rollIt = rollItems[i];
+      const prevY = i > 0 ? rollItems[i - 1].y : -Infinity;
+      const nextY = i < rollItems.length - 1 ? rollItems[i + 1].y : Infinity;
+      const yMin = Math.max(rollIt.y - 14, (rollIt.y + prevY) / 2);
+      const yMax = Math.min(rollIt.y + 14, (rollIt.y + nextY) / 2);
+
+      const rowItems = items
+        .filter((it) => it.y >= yMin && it.y <= yMax && !ignoreTextRegex.test(it.str))
+        .sort((a, b) => a.x - b.x);
+
+      const marksMinX = dayToDayX !== null ? dayToDayX - 40 : rollIt.x + 15;
+      const parseNumCand = (it) => {
+        if (it.x <= rollIt.x + 15) return null;
+        const txt = isOcr && it.x >= marksMinX ? cleanOcrMarkToken(it.str) : it.str;
+        return /^-?\d+(?:\.\d+)?$/.test(txt) ? { ...it, numStr: txt } : null;
+      };
+
+      const sameLineNums = rowItems
+        .filter((it) => Math.abs(it.y - rollIt.y) <= 9)
+        .map(parseNumCand)
+        .filter(Boolean);
+      const numItems =
+        sameLineNums.length > 0 ? sameLineNums : rowItems.map(parseNumCand).filter(Boolean);
+
+      // Pick Day To Day Evaluation (first marks column after Student Name), ignoring extra columns
+      let chosenMarkItem = null;
+      if (numItems.length > 0) {
+        if (dayToDayX !== null) {
+          let bestDist = Infinity;
+          for (const cand of numItems) {
+            const d = Math.abs(cand.x - dayToDayX);
+            if (d < bestDist) {
+              bestDist = d;
+              chosenMarkItem = cand;
+            }
+          }
+          if (bestDist > 90) chosenMarkItem = numItems[0];
+        } else {
+          chosenMarkItem = numItems[0];
+        }
+      }
+
+      const totalMarks = chosenMarkItem ? Math.max(0, toNumber(chosenMarkItem.numStr)) : 0;
+      const firstMarkX = numItems.length > 0 ? numItems[0].x : Infinity;
+      const nameParts = rowItems.filter(
+        (it) =>
+          it.x > rollIt.x + 15 &&
+          it.x < firstMarkX - 5 &&
+          /[A-Za-z]/.test(it.str) &&
+          !(isOcr && /^\|+$/.test(it.str))
+      );
+      const name = cleanName(nameParts.map((p) => p.str).join(" "));
+      const roll = rollIt.rollStr;
+
+      const existing = rowsByRoll.get(roll);
+      if (!existing || totalMarks > existing.totalMarks) {
+        rowsByRoll.set(roll, { roll, name, email: "", totalMarks });
+      }
+    }
+  }
+
+  async function renderPdfPageForOcr(page, scale) {
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+
+    // Remove light-gray table borders so OCR doesn't read gridlines as "|" or "1"
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const d = imgData.data;
+    for (let p = 0; p < d.length; p += 4) {
+      const lum = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+      if (lum > 180) {
+        d[p] = 255;
+        d[p + 1] = 255;
+        d[p + 2] = 255;
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return canvas;
+  }
+
+  async function parseLabPdfWithOcr(pdf, fileName, rowsByRoll) {
+    if (typeof Tesseract === "undefined") {
+      throw new Error(
+        `"${fileName}" is an image-only PDF and the OCR library (Tesseract.js) failed to load. Check your internet connection or use Chrome "Save as PDF".`
+      );
+    }
+
+    const scale = 2.5;
+    setLabOcrStatus(`Image-only PDF detected in "${fileName}" — starting OCR (page 1 of ${pdf.numPages})...`);
+    const worker = await Tesseract.createWorker("eng");
+    try {
+      for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+        setLabOcrStatus(`Running OCR on "${fileName}" — page ${pageNum} of ${pdf.numPages}...`);
+        const page = await pdf.getPage(pageNum);
+        const canvas = await renderPdfPageForOcr(page, scale);
+        const { data } = await worker.recognize(canvas);
+        const words = (data.words || [])
+          .map((w) => ({
+            str: String(w.text || "").trim(),
+            x: w.bbox.x0 / scale,
+            y: w.bbox.y0 / scale,
+          }))
+          .filter((w) => w.str.length > 0 && !/^[|_~]+$/.test(w.str));
+
+        extractRowsFromPositionedItems(words, rowsByRoll, true);
+      }
+    } finally {
+      await worker.terminate();
+      setLabOcrStatus("");
+    }
+  }
+
   async function parseLabPdfFile(file) {
     const buffer = await file.arrayBuffer();
     const pdf = await loadPdfDocument(buffer);
     const rowsByRoll = new Map();
-    const rollRegex = /^(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{7,15}$/i;
-    const ignoreTextRegex = /^(roll\s*no\.?|student\s*name|total\s*marks|day\s*to\s*day|internal\s*exam|showing\s+\d+|copyright|save\s*marks|previous|next)$/i;
 
+    // First try fast native text extraction (top-down y = -transform[5])
     for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
       const page = await pdf.getPage(pageNum);
       const content = await page.getTextContent();
@@ -173,86 +365,16 @@
         .map((it) => ({
           str: String(it.str || "").trim(),
           x: it.transform[4],
-          y: it.transform[5],
+          y: -it.transform[5],
         }))
         .filter((it) => it.str.length > 0);
 
-      let totalMarksX = null;
-      let rollHeaderX = null;
+      extractRowsFromPositionedItems(items, rowsByRoll, false);
+    }
 
-      for (const it of items) {
-        if (/^total\s*marks$/i.test(it.str)) {
-          totalMarksX = it.x;
-        } else if (/^total$/i.test(it.str)) {
-          const marksSibling = items.find(
-            (o) => o !== it && /^marks$/i.test(o.str) && Math.abs(o.y - it.y) <= 5 && o.x > it.x && o.x - it.x < 60
-          );
-          if (marksSibling) totalMarksX = it.x;
-        }
-        if (/^roll\s*(no\.?|number)$/i.test(it.str)) {
-          rollHeaderX = it.x;
-        }
-      }
-
-      let rollItems = items.filter((it) => rollRegex.test(it.str));
-      if (rollHeaderX !== null) {
-        const aligned = rollItems.filter((it) => Math.abs(it.x - rollHeaderX) <= 65);
-        if (aligned.length > 0) rollItems = aligned;
-      }
-      rollItems.sort((a, b) => b.y - a.y);
-
-      for (let i = 0; i < rollItems.length; i++) {
-        const rollIt = rollItems[i];
-        const prevY = i > 0 ? rollItems[i - 1].y : Infinity;
-        const nextY = i < rollItems.length - 1 ? rollItems[i + 1].y : -Infinity;
-        const yTop = Math.min(rollIt.y + 14, (rollIt.y + prevY) / 2);
-        const yBot = Math.max(rollIt.y - 14, (rollIt.y + nextY) / 2);
-
-        const rowItems = items
-          .filter((it) => it.y <= yTop && it.y >= yBot && !ignoreTextRegex.test(it.str))
-          .sort((a, b) => a.x - b.x);
-
-        const sameLineNums = rowItems.filter(
-          (it) =>
-            Math.abs(it.y - rollIt.y) <= 7 &&
-            it.x > rollIt.x + 15 &&
-            /^-?\d+(?:\.\d+)?$/.test(it.str)
-        );
-        const numItems =
-          sameLineNums.length > 0
-            ? sameLineNums
-            : rowItems.filter((it) => it.x > rollIt.x + 15 && /^-?\d+(?:\.\d+)?$/.test(it.str));
-
-        let chosenMarkItem = null;
-        if (numItems.length > 0) {
-          if (totalMarksX !== null) {
-            let bestDist = Infinity;
-            for (const cand of numItems) {
-              const d = Math.abs(cand.x - totalMarksX);
-              if (d < bestDist) {
-                bestDist = d;
-                chosenMarkItem = cand;
-              }
-            }
-            if (bestDist > 90) chosenMarkItem = numItems[numItems.length - 1];
-          } else {
-            chosenMarkItem = numItems[numItems.length - 1];
-          }
-        }
-
-        const totalMarks = chosenMarkItem ? Math.max(0, toNumber(chosenMarkItem.str)) : 0;
-        const firstMarkX = numItems.length > 0 ? numItems[0].x : Infinity;
-        const nameParts = rowItems.filter(
-          (it) => it.x > rollIt.x + 15 && it.x < firstMarkX - 5 && /[A-Za-z]/.test(it.str)
-        );
-        const name = cleanName(nameParts.map((p) => p.str).join(" "));
-        const roll = normalizeRoll(rollIt.str);
-
-        const existing = rowsByRoll.get(roll);
-        if (!existing || totalMarks > existing.totalMarks) {
-          rowsByRoll.set(roll, { roll, name, email: "", totalMarks });
-        }
-      }
+    // Fallback to client-side OCR for image-only PDFs (e.g. Microsoft Print to PDF)
+    if (rowsByRoll.size === 0) {
+      await parseLabPdfWithOcr(pdf, file.name, rowsByRoll);
     }
 
     if (rowsByRoll.size === 0) {
@@ -375,6 +497,70 @@
       index: state.aatFiles.length,
       defaultPrefix: "AAT",
     });
+  }
+
+  const ROLL_BRANCH_MAP = {
+    "01": "CE",
+    "02": "EEE",
+    "03": "ME",
+    "04": "ECE",
+    "05": "CSE",
+    "12": "IT",
+    "21": "AE",
+    "66": "CSM",
+    "67": "CSD",
+  };
+
+  function inferBranchFromRoll(roll) {
+    const m = normalizeRoll(roll).match(/^\d{2}[A-Z0-9]{2}\d[A-Z](\d{2})/);
+    if (!m) return "";
+    return ROLL_BRANCH_MAP[m[1]] || "";
+  }
+
+  function extractSectionFromLabel(text) {
+    const clean = String(text || "").trim().toUpperCase();
+    if (!clean) return "";
+    // Match patterns like "CSE-A", "CSE A", "CSE_A", "CSE-I-SEM-A", "CSE_A (2)"
+    const semMatch = clean.match(/(?<![A-Z0-9])([A-Z]{2,5})\s*[-_ ]+\s*I+\s*[-_ ]*SEM\s*[-_ ]+([A-Z0-9]{1,3})(?![A-Z0-9])/);
+    if (semMatch) return `${semMatch[1]}-${semMatch[2]}`;
+    const branchSec = clean.match(/(?<![A-Z0-9])(CSE|ECE|EEE|ME|CE|IT|AE|CSM|CSD|AIML|AIM|AIDS|CS)\s*[-_ ]+\s*([A-Z])(?![A-Z0-9])/);
+    if (branchSec) return `${branchSec[1]}-${branchSec[2]}`;
+    const compactSec = clean.match(/(?<![A-Z0-9])(CSE|ECE|EEE|CSM|CSD|AIML|AIM|AIDS)([A-Z])(?![A-Z0-9])/);
+    if (compactSec) return `${compactSec[1]}-${compactSec[2]}`;
+    const secOnly = clean.match(/^(?:SEC(?:TION)?\s*[-_ ]*)?([A-Z])$/);
+    if (secOnly) return secOnly[1];
+    return clean;
+  }
+
+  function formatSectionLabel(rawSection, rawBranch, roll, fallbackText) {
+    let sec = extractSectionFromLabel(rawSection);
+    if (!sec && fallbackText) {
+      sec = extractSectionFromLabel(fallbackText);
+    }
+    if (!sec) return "Unassigned";
+
+    if (/^[A-Z]{2,6}-[A-Z0-9]+$/.test(sec)) return sec;
+
+    const branch = String(rawBranch || "").trim().toUpperCase() || inferBranchFromRoll(roll);
+    if (/^[A-Z]{1,2}$/.test(sec)) {
+      return branch ? `${branch}-${sec}` : `Section-${sec}`;
+    }
+    return sec;
+  }
+
+  function sanitizeSheetName(name, usedNames) {
+    let base = String(name || "Sheet")
+      .replace(/[\\/*?:[\]]/g, "-")
+      .trim()
+      .slice(0, 31) || "Sheet";
+    let candidate = base;
+    let suffix = 2;
+    while (usedNames.has(candidate.toLowerCase())) {
+      const tail = `_${suffix++}`;
+      candidate = `${base.slice(0, 31 - tail.length)}${tail}`;
+    }
+    usedNames.add(candidate.toLowerCase());
+    return candidate;
   }
 
   // ---------- Computation ----------
@@ -536,6 +722,100 @@
     return list;
   }
 
+  function computeAllSectionsData() {
+    const mode = state.roundingMode;
+    const assessCount = state.assessFiles.length;
+    const aatCount = state.aatFiles.length;
+
+    const studentMeta = new Map(); // roll -> { roll, name, sectionLabel }
+
+    for (const f of state.assessFiles) {
+      for (const [roll, row] of f.rowsByRoll.entries()) {
+        const secLabel = formatSectionLabel(row.section, "", roll, "");
+        const cur = studentMeta.get(roll);
+        if (!cur) {
+          studentMeta.set(roll, {
+            roll,
+            name: row.name || roll,
+            sectionLabel: secLabel,
+          });
+        } else {
+          if (!cur.name && row.name) cur.name = row.name;
+          if (cur.sectionLabel === "Unassigned" && secLabel !== "Unassigned") {
+            cur.sectionLabel = secLabel;
+          }
+        }
+      }
+    }
+
+    if (studentMeta.size === 0 && aatCount > 0) {
+      for (const f of state.aatFiles) {
+        for (const [roll, row] of f.rowsByRoll.entries()) {
+          if (!studentMeta.has(roll)) {
+            studentMeta.set(roll, {
+              roll,
+              name: row.name || roll,
+              sectionLabel: formatSectionLabel("", row.section, roll, ""),
+            });
+          }
+        }
+      }
+    }
+
+    const bySection = new Map();
+    for (const meta of studentMeta.values()) {
+      let assessRaw = 0;
+      if (assessCount > 0) {
+        const sum = state.assessFiles.reduce((acc, f) => {
+          const entry = f.rowsByRoll.get(meta.roll);
+          if (!entry) return acc;
+          const max = f.maxScore > 0 ? f.maxScore : 1;
+          return acc + (entry.score / max) * 10;
+        }, 0);
+        assessRaw = sum / assessCount;
+      }
+
+      let aatRaw = 0;
+      if (aatCount > 0) {
+        const sum = state.aatFiles.reduce((acc, f) => {
+          const entry = f.rowsByRoll.get(meta.roll);
+          if (!entry) return acc;
+          const max = f.maxScore > 0 ? f.maxScore : 1;
+          return acc + (entry.score / max) * 10;
+        }, 0);
+        aatRaw = sum / aatCount;
+      }
+
+      const assessMarks = applyRounding(assessRaw, mode);
+      const aatMarks = applyRounding(aatRaw, mode);
+      const totalMarks =
+        mode === "decimal"
+          ? Math.round((assessMarks + aatMarks) * 100) / 100
+          : assessMarks + aatMarks;
+
+      const sec = meta.sectionLabel || "Unassigned";
+      if (!bySection.has(sec)) bySection.set(sec, []);
+      bySection.get(sec).push({
+        name: meta.name,
+        roll: meta.roll,
+        section: sec,
+        assessMarks,
+        aatMarks,
+        totalMarks,
+      });
+    }
+
+    const sortedSections = Array.from(bySection.keys()).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
+    );
+
+    const result = new Map();
+    for (const sec of sortedSections) {
+      result.set(sec, bySection.get(sec));
+    }
+    return result;
+  }
+
   // ---------- Rendering ----------
 
   function renderScoreFileList(files, listEl, kind, prefixLabel, metaPrefix) {
@@ -694,6 +974,28 @@
       return { cols, data };
     }
 
+    if (tab === "sections") {
+      const cols = [
+        { key: "name", label: "Name", isNum: false },
+        { key: "roll", label: "Roll Number", isNum: false },
+        { key: "assessMarks", label: "Assessment Marks", isNum: true },
+        { key: "aatMarks", label: "AAT Marks", isNum: true },
+        { key: "totalMarks", label: "Total Marks", isNum: true },
+      ];
+      const data = rows.map((r) => ({
+        raw: r,
+        exportRow: {
+          Name: r.name,
+          "Roll Number": r.roll,
+          "Assessment Marks": r.assessMarks,
+          "AAT Marks": r.aatMarks,
+          "Total Marks": r.totalMarks,
+        },
+        mode,
+      }));
+      return { cols, data };
+    }
+
     // Combined report
     const cols = [
       { key: "name", label: "Name", isNum: false },
@@ -743,6 +1045,75 @@
   function renderReport() {
     syncFilterControls();
 
+    const sectionsMap = computeAllSectionsData();
+    const sectionNames = Array.from(sectionsMap.keys());
+    const hasSections = sectionNames.length > 0;
+    el.downloadSectionsBtn.disabled = !hasSections;
+
+    if (state.activeTab === "sections") {
+      if (!hasSections) {
+        el.sectionBar.classList.add("hidden");
+        el.sectionBar.innerHTML = "";
+        el.downloadCurrentBtn.disabled = true;
+        el.downloadAllBtn.disabled = computeReportRows().length === 0;
+        el.statsBar.classList.add("hidden");
+        el.emptyState.classList.remove("hidden");
+        el.tableWrapper.classList.add("hidden");
+        el.reportThead.innerHTML = "";
+        el.reportTbody.innerHTML = "";
+        return;
+      }
+
+      if (!state.activeSectionSheet || !sectionsMap.has(state.activeSectionSheet)) {
+        state.activeSectionSheet = sectionNames[0];
+      }
+
+      el.sectionBar.classList.remove("hidden");
+      el.sectionBar.innerHTML = sectionNames
+        .map((sec) => {
+          const count = sectionsMap.get(sec).length;
+          const activeClass = sec === state.activeSectionSheet ? " active" : "";
+          return `<button class="sec-pill${activeClass}" type="button" data-sec-sheet="${escapeHtml(sec)}">${escapeHtml(sec)} (${count})</button>`;
+        })
+        .join("");
+
+      const secRows = sectionsMap.get(state.activeSectionSheet) || [];
+      const visibleRows = getFilteredSortedRows(secRows, true);
+
+      el.downloadCurrentBtn.disabled = secRows.length === 0;
+      el.downloadAllBtn.disabled = computeReportRows().length === 0;
+      el.statsBar.classList.remove("hidden");
+      el.emptyState.classList.add("hidden");
+      el.tableWrapper.classList.remove("hidden");
+
+      const n = secRows.length;
+      const avg = (arr) => (arr.reduce((a, b) => a + b, 0) / n).toFixed(2);
+      el.statCount.textContent = String(n);
+      el.statLabAvg.textContent = "-";
+      el.statAssessAvg.textContent = avg(secRows.map((r) => r.assessMarks));
+      el.statAatAvg.textContent = avg(secRows.map((r) => r.aatMarks));
+      el.statTotalAvg.textContent = avg(secRows.map((r) => r.totalMarks));
+
+      const { cols, data } = getSheetSpec("sections", visibleRows, false);
+      el.reportThead.innerHTML = `<tr><th>#</th>${cols
+        .map((c) => `<th class="${c.isNum ? "num" : ""}">${escapeHtml(c.label)}</th>`)
+        .join("")}</tr>`;
+      el.reportTbody.innerHTML = data
+        .map((item, idx) => {
+          const cells = cols
+            .map((c) => {
+              const val = item.exportRow[c.label];
+              const text = c.isNum ? formatDisplay(val, state.roundingMode) : escapeHtml(val);
+              return `<td class="${c.isNum ? "num" : ""}">${text}</td>`;
+            })
+            .join("");
+          return `<tr><td>${idx + 1}</td>${cells}</tr>`;
+        })
+        .join("");
+      return;
+    }
+
+    el.sectionBar.classList.add("hidden");
     const allRows = computeReportRows();
     const visibleRows = getFilteredSortedRows(allRows);
     const hasData = allRows.length > 0;
@@ -800,6 +1171,18 @@
   }
 
   function downloadCurrentReport() {
+    if (state.activeTab === "sections") {
+      const sectionsMap = computeAllSectionsData();
+      const secRows = getFilteredSortedRows(sectionsMap.get(state.activeSectionSheet) || [], false);
+      if (!secRows.length) return;
+      const wb = XLSX.utils.book_new();
+      const spec = getSheetSpec("sections", secRows, false);
+      const sheetName = sanitizeSheetName(state.activeSectionSheet, new Set());
+      XLSX.utils.book_append_sheet(wb, buildWorksheetFromSpec(spec), sheetName);
+      XLSX.writeFile(wb, `${sheetName}_Assess_AAT_Report.xlsx`);
+      return;
+    }
+
     const allRows = getFilteredSortedRows(computeReportRows(), false);
     if (!allRows.length) return;
 
@@ -819,6 +1202,21 @@
       aat: "AAT_Report.xlsx",
     };
     XLSX.writeFile(wb, fileNames[state.activeTab]);
+  }
+
+  function downloadAllSectionsReport() {
+    const sectionsMap = computeAllSectionsData();
+    if (sectionsMap.size === 0) return;
+
+    const wb = XLSX.utils.book_new();
+    const usedNames = new Set();
+    for (const [sec, rows] of sectionsMap.entries()) {
+      const sorted = getFilteredSortedRows(rows, false);
+      const spec = getSheetSpec("sections", sorted, false);
+      const sheetName = sanitizeSheetName(sec, usedNames);
+      XLSX.utils.book_append_sheet(wb, buildWorksheetFromSpec(spec), sheetName);
+    }
+    XLSX.writeFile(wb, "All_Sections_Assess_AAT_Report.xlsx");
   }
 
   function downloadAllReports() {
@@ -907,6 +1305,13 @@
   setupDropzone(el.aatDropzone, el.aatFileInput, "aat");
 
   document.addEventListener("click", (e) => {
+    const secPill = e.target.closest(".sec-pill");
+    if (secPill) {
+      state.activeSectionSheet = secPill.dataset.secSheet;
+      renderReport();
+      return;
+    }
+
     const removeBtn = e.target.closest(".remove-btn");
     if (!removeBtn) return;
     const { type, id } = removeBtn.dataset;
@@ -990,11 +1395,13 @@
 
   el.downloadCurrentBtn.addEventListener("click", downloadCurrentReport);
   el.downloadAllBtn.addEventListener("click", downloadAllReports);
+  el.downloadSectionsBtn.addEventListener("click", downloadAllSectionsReport);
 
   el.clearAllBtn.addEventListener("click", () => {
     state.labFiles = [];
     state.assessFiles = [];
     state.aatFiles = [];
+    state.activeSectionSheet = "";
     state.searchQuery = "";
     el.searchInput.value = "";
     renderFileLists();
